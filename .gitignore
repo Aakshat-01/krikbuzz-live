@@ -1,0 +1,8 @@
+.agents/
+.specify/
+specs/
+docs/
+node_modules/
+dist/
+.env
+*.log
