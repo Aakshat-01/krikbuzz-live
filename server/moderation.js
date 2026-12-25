@@ -1,5 +1,8 @@
+import { config } from './config.js';
+import { callGroqChat } from './ai.js';
+
 // Layer-1 fast local moderation filter (< 1ms).
-// Phase D extends moderateChatMessage() with an optional 1.5s fail-open Groq Layer-2 check.
+// Layer-2 optional Groq moderation check (1.5s timeout, fail-open so chat never stalls).
 
 const ABUSIVE_PATTERNS = [
   /\bf+u+c+k+(?:ing|er|ers|ed|s)?\b/i,
@@ -57,5 +60,33 @@ export async function moderateChatMessage(rawText) {
   if (!local.allowed) {
     return { allowed: false, reason: local.reason, note: 'local-block' };
   }
-  return { allowed: true, reason: null, note: 'local-only' };
+
+  if (!config.groqApiKey) {
+    return { allowed: true, reason: null, note: 'local-only' };
+  }
+
+  try {
+    const verdict = await callGroqChat({
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You moderate live cricket fan chat. Reply ONLY with "ALLOW" or "BLOCK: <short reason>". Block hate speech, threats, harassment, or explicit abuse. Allow normal sports banter.'
+        },
+        { role: 'user', content: rawText }
+      ],
+      temperature: 0,
+      maxTokens: 20,
+      timeoutMs: 1500
+    });
+
+    if (verdict.toUpperCase().startsWith('BLOCK')) {
+      const reason = verdict.replace(/^BLOCK\s*:?\s*/i, '').trim() || 'Flagged by moderation.';
+      return { allowed: false, reason, note: 'local+ai-block' };
+    }
+    return { allowed: true, reason: null, note: 'local+ai' };
+  } catch {
+    // Fail-open after local check passed so chat never stalls on LLM timeout/429.
+    return { allowed: true, reason: null, note: 'local-only-failopen' };
+  }
 }

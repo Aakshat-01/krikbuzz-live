@@ -6,6 +6,7 @@ import AuthBar from './components/AuthBar.jsx';
 import Predictions from './components/Predictions.jsx';
 import Leaderboard from './components/Leaderboard.jsx';
 import Chat from './components/Chat.jsx';
+import AskMatch from './components/AskMatch.jsx';
 
 const MATCH_ID = 'demo';
 const MAX_FEED_BALLS = 60;
@@ -21,7 +22,8 @@ const TABS = [
   { id: 'feed', label: 'Feed' },
   { id: 'predict', label: 'Predict' },
   { id: 'leaderboard', label: 'Ranks' },
-  { id: 'chat', label: 'Chat' }
+  { id: 'chat', label: 'Chat' },
+  { id: 'ask', label: 'Ask' }
 ];
 
 export default function App() {
@@ -186,6 +188,19 @@ export default function App() {
               : b
           )
         );
+      } else if (msg.type === 'summary') {
+        setMatch((prev) => {
+          if (!prev || msg.cycleNumber !== prev.cycleNumber) return prev;
+          const existing = Array.isArray(prev.inningsSummaries) ? prev.inningsSummaries : [];
+          const filtered = existing.filter((s) => s.innings !== msg.innings);
+          return {
+            ...prev,
+            inningsSummaries: [
+              ...filtered,
+              { innings: msg.innings, highlights: msg.highlights, source: msg.source }
+            ].sort((a, b) => a.innings - b.innings)
+          };
+        });
       } else if (msg.type === 'status') {
         setMatch((prev) => {
           if (!prev) return prev;
@@ -312,7 +327,34 @@ export default function App() {
         </nav>
 
         {activeTab === 'feed' && (
-          <BallFeed balls={balls} loading={loading} error={error} onRetry={loadInitialState} />
+          <>
+            {Array.isArray(match?.inningsSummaries) && match.inningsSummaries.length > 0 && (
+              <section className="panel summary-panel" aria-label="Innings summaries">
+                <div className="panel-header">
+                  <h2 className="panel-title">Innings Highlights</h2>
+                  <span className="panel-meta">Cycle {match.cycleNumber}</span>
+                </div>
+                <div className="panel-body summary-list">
+                  {match.inningsSummaries.map((s) => (
+                    <div key={s.innings} className="summary-card">
+                      <div className="summary-head">
+                        <strong>Innings {s.innings}</strong>
+                        <span className={`source-tag ${s.source === 'ai' ? 'source-ai' : ''}`}>
+                          {s.source === 'ai' ? 'AI' : 'Template'}
+                        </span>
+                      </div>
+                      <ul>
+                        {(s.highlights || []).map((h, i) => (
+                          <li key={i}>{h}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+            <BallFeed balls={balls} loading={loading} error={error} onRetry={loadInitialState} />
+          </>
         )}
         {activeTab === 'predict' && (
           <Predictions
@@ -339,6 +381,9 @@ export default function App() {
             error={chatError}
             onRetry={loadChat}
           />
+        )}
+        {activeTab === 'ask' && (
+          <AskMatch matchId={MATCH_ID} />
         )}
       </main>
     </div>

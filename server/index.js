@@ -9,6 +9,7 @@ import { seedAdmin } from './auth.js';
 import { createApiRouter, errorHandler } from './routes.js';
 import { createSimulator } from './simulator.js';
 import { createWsHub } from './ws.js';
+import { generateAndStoreInningsSummary, maybeUpgradeCommentaryAsync } from './ai.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,9 +64,21 @@ export async function startServer({
     intervalMs: simIntervalMs,
     onBall: (ball) => {
       if (wsHub) wsHub.broadcast(ball.matchId, { type: 'ball', ...ball });
+      maybeUpgradeCommentaryAsync(ball, {
+        onCommentary: (evt) => {
+          if (wsHub) wsHub.broadcast(evt.matchId, evt);
+        }
+      });
     },
     onStatus: (statusEvt) => {
       if (wsHub) wsHub.broadcast(statusEvt.matchId, statusEvt);
+    },
+    onInningsComplete: (payload) => {
+      return generateAndStoreInningsSummary(payload, {
+        onSummary: (evt) => {
+          if (wsHub) wsHub.broadcast(evt.matchId, evt);
+        }
+      });
     }
   });
 

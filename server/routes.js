@@ -1,12 +1,15 @@
 import { Router } from 'express';
 import { ensureDemoMatch, formatOvers, getPool } from './db.js';
 import { createAuthRouter, requireAdmin, requireAuth } from './auth.js';
+import { askMatch } from './ai.js';
 import { moderateChatMessage } from './moderation.js';
 import { formatBallRow } from './simulator.js';
 
 const VALID_BUCKETS = new Set(['0-5', '6-10', '11+']);
 const CHAT_WINDOW_MS = 10_000;
 const CHAT_MAX_PER_WINDOW = 5;
+const ASK_WINDOW_MS = 60_000;
+const ASK_MAX_PER_WINDOW = 10;
 
 export function formatMatchRow(row, inningsSummaries = []) {
   const state = row.sim_state || {};
@@ -76,13 +79,18 @@ function parseSinceQuery(raw) {
 export function createApiRouter({ simulator, getWsHub } = {}) {
   const router = Router();
   const chatRateBuckets = new Map(); // userId -> number[] timestamps
+  const askRateBuckets = new Map(); // ip -> number[] timestamps
+
+  function getActiveTimestamps(map, key, windowMs, nowMs) {
+    const cutoff = nowMs - windowMs;
+    const recent = (map.get(key) || []).filter((ts) => ts > cutoff);
+    if (recent.length > 0) map.set(key, recent);
+    else map.delete(key);
+    return recent;
+  }
 
   function getActiveChatTimestamps(userId, nowMs) {
-    const cutoff = nowMs - CHAT_WINDOW_MS;
-    const recent = (chatRateBuckets.get(userId) || []).filter((ts) => ts > cutoff);
-    if (recent.length > 0) chatRateBuckets.set(userId, recent);
-    else chatRateBuckets.delete(userId);
-    return recent;
+    return getActiveTimestamps(chatRateBuckets, userId, CHAT_WINDOW_MS, nowMs);
   }
 
   router.get('/health', (_req, res) => {
@@ -366,6 +374,34 @@ export function createApiRouter({ simulator, getWsHub } = {}) {
       }
 
       return res.status(201).json({ message });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/matches/:id/ask', async (req, res, next) => {
+    try {
+      const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+      if (!question || question.length > 300) {
+        return res.status(400).json({ error: 'Question must be 1 to 300 characters.' });
+      }
+
+      const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+      const nowMs = Date.now();
+      const recent = getActiveTimestamps(askRateBuckets, ip, ASK_WINDOW_MS, nowMs);
+      if (recent.length >= ASK_MAX_PER_WINDOW) {
+        return res.status(429).json({
+          error: `Rate limit exceeded: max ${ASK_MAX_PER_WINDOW} questions per minute.`,
+          code: 'ASK_RATE_LIMITED'
+        });
+      }
+
+      const result = await askMatch(req.params.id, question);
+      const updated = getActiveTimestamps(askRateBuckets, ip, ASK_WINDOW_MS, Date.now());
+      updated.push(Date.now());
+      askRateBuckets.set(ip, updated);
+
+      return res.status(200).json(result);
     } catch (err) {
       return next(err);
     }

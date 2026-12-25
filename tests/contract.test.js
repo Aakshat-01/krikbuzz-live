@@ -7,6 +7,7 @@ import { config } from '../server/config.js';
 import { getPool } from '../server/db.js';
 import { startServer } from '../server/index.js';
 import { createSimulator, pruneOldData, settleOverPredictions } from '../server/simulator.js';
+import { generateAndStoreInningsSummary } from '../server/ai.js';
 
 let srv;
 let baseUrl;
@@ -721,5 +722,135 @@ describe('Phase C Predictions, Leaderboard & Chat Contract Tests', () => {
     // Clean up synthetic chat rows so live demo chat stays clean.
     const db = getPool();
     await db.query('DELETE FROM chat_messages WHERE id = ANY($1::bigint[])', [sentIds]);
+  });
+});
+
+describe('Phase D AI Commentary, Grounded Ask & G2 Summary Tests', () => {
+  // T049: POST /api/matches/:id/ask validation, grounding refusal & offline fallback
+  it('POST /api/matches/:id/ask validates input (400/404), falls back cleanly with no key, and refuses out-of-context questions when live', async () => {
+    const empty = await fetch(`${baseUrl}/api/matches/demo/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: '   ' })
+    });
+    assert.equal(empty.status, 400);
+
+    const tooLong = await fetch(`${baseUrl}/api/matches/demo/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'q'.repeat(301) })
+    });
+    assert.equal(tooLong.status, 400);
+
+    const missing = await fetch(`${baseUrl}/api/matches/does-not-exist/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'What is the score?' })
+    });
+    assert.equal(missing.status, 404);
+
+    // Offline fallback check (simulate missing LLM key).
+    const savedKey = config.groqApiKey;
+    config.groqApiKey = '';
+    try {
+      const fbRes = await fetch(`${baseUrl}/api/matches/demo/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: 'What is the current score?' })
+      });
+      assert.equal(fbRes.status, 200);
+      const fbBody = await fbRes.json();
+      assert.equal(typeof fbBody.answer, 'string');
+      assert.match(fbBody.answer, /temporarily unavailable/i);
+      assert.match(fbBody.answer, /\d+\/\d+/);
+    } finally {
+      config.groqApiKey = savedKey;
+    }
+
+    // Live Groq grounding & refusal check when GROQ_API_KEY is configured.
+    if (savedKey) {
+      const scoreRes = await fetch(`${baseUrl}/api/matches/demo/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: 'What is the current score and overs?' })
+      });
+      assert.equal(scoreRes.status, 200);
+      const scoreBody = await scoreRes.json();
+      assert.equal(typeof scoreBody.answer, 'string');
+      assert.ok(scoreBody.answer.length > 5);
+
+      const oocRes = await fetch(`${baseUrl}/api/matches/demo/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: 'Who won the 2011 Cricket World Cup final?' })
+      });
+      assert.equal(oocRes.status, 200);
+      const oocBody = await oocRes.json();
+      assert.equal(typeof oocBody.answer, 'string');
+      assert.match(oocBody.answer, /(does not contain|not in|unavailable|don't have|do not have)/i);
+      assert.doesNotMatch(oocBody.answer, /\bIndia\b/i);
+    }
+  });
+
+  // T050: Non-blocking commentary fallback when Groq is disabled
+  it('Delivery broadcast never blocks when Groq is disabled and persists deterministic template commentary', async () => {
+    const savedKey = config.groqApiKey;
+    config.groqApiKey = '';
+    try {
+      const t0 = Date.now();
+      const res = await fetch(`${baseUrl}/api/matches/demo/simulate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      const elapsed = Date.now() - t0;
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.ball.commentarySource, 'template');
+      assert.ok(body.ball.commentary.length > 5);
+      assert.ok(elapsed < 5000, `Expected non-blocking response, took ${elapsed}ms`);
+    } finally {
+      config.groqApiKey = savedKey;
+    }
+  });
+
+  // T042: G2 innings summary deterministic fallback stores exactly 3 highlights
+  it('G2 generateAndStoreInningsSummary persists exactly 3 highlights with template fallback', async () => {
+    const db = getPool();
+    const matchId = `test-g2-${Date.now()}`;
+    createdMatchIds.push(matchId);
+    await db.query(
+      `INSERT INTO matches (id, cycle_number, team_a, team_b, batting_team, bowling_team, innings, status, runs, wickets, legal_balls, last_seq, sim_state)
+       VALUES ($1, 1, 'Team A', 'Team B', 'Team A', 'Team B', 1, 'innings_break', 155, 6, 120, 0, '{}'::jsonb)`,
+      [matchId]
+    );
+
+    const savedKey = config.groqApiKey;
+    config.groqApiKey = '';
+    try {
+      const result = await generateAndStoreInningsSummary({
+        matchId,
+        cycleNumber: 1,
+        innings: 1,
+        battingTeam: 'Team A',
+        bowlingTeam: 'Team B',
+        runs: 155,
+        wickets: 6,
+        overs: '20.0',
+        batterStats: { 'Aarav Sharma': { runs: 64, balls: 42, fours: 6, sixes: 2, out: true } },
+        bowlerStats: { 'Arjun Sethi': { wickets: 3, runs: 24, legalBalls: 24 } }
+      });
+      assert.equal(result.source, 'template');
+      assert.equal(result.highlights.length, 3);
+      assert.match(result.highlights[0], /155\/6/);
+
+      const dbRow = await db.query(
+        'SELECT highlights, source FROM innings_summaries WHERE match_id = $1',
+        [matchId]
+      );
+      assert.equal(dbRow.rows.length, 1);
+      assert.equal(dbRow.rows[0].highlights.length, 3);
+    } finally {
+      config.groqApiKey = savedKey;
+    }
   });
 });
