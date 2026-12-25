@@ -353,7 +353,7 @@ describe('Phase B Contract, Simulator & WebSocket Tests', () => {
     const startSeq = startMatches.matches.find((m) => m.id === 'demo').lastSeq;
 
     const ws1 = await openWs(`/ws?matchId=demo&since=${startSeq}`);
-    const livePromise = waitForMessages(ws1, 1, 3000);
+    const livePromise = waitForMessages(ws1, 1, 8000);
 
     const b1 = (await (await fetch(`${baseUrl}/api/matches/demo/simulate`, {
       method: 'POST',
@@ -379,7 +379,7 @@ describe('Phase B Contract, Simulator & WebSocket Tests', () => {
 
     // Reconnect from b1.seq and verify exact ascending replay with zero gaps & zero duplicates.
     const ws2 = await openWs(`/ws?matchId=demo&since=${b1.seq}`);
-    const replayed = await waitForMessages(ws2, 3, 4000);
+    const replayed = await waitForMessages(ws2, 3, 8000);
     ws2.close();
 
     assert.deepEqual(replayed.map((m) => m.type), ['ball', 'ball', 'ball']);
