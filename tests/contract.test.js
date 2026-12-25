@@ -6,7 +6,7 @@ import { WebSocket } from 'ws';
 import { config } from '../server/config.js';
 import { getPool } from '../server/db.js';
 import { startServer } from '../server/index.js';
-import { createSimulator, pruneOldData } from '../server/simulator.js';
+import { createSimulator, pruneOldData, settleOverPredictions } from '../server/simulator.js';
 
 let srv;
 let baseUrl;
@@ -450,5 +450,276 @@ describe('Phase B Contract, Simulator & WebSocket Tests', () => {
     const restartedSim = createSimulator({ matchId: testMatchId });
     const nextBall = await restartedSim.step();
     assert.equal(nextBall.seq, 101);
+  });
+});
+
+describe('Phase C Predictions, Leaderboard & Chat Contract Tests', () => {
+  // T034: POST /api/matches/:id/predictions + settlement + void
+  it('POST /api/matches/:id/predictions enforces auth, validation, wrong-innings, paused, duplicate, lock, settlement and void', async () => {
+    const db = getPool();
+    const matchId = `test-pred-${Date.now()}`;
+    createdMatchIds.push(matchId);
+
+    const simState = JSON.stringify({
+      battingPlayers: ['Batter 1', 'Batter 2', 'Batter 3', 'Batter 4'],
+      bowlers: ['Bowler 1', 'Bowler 2'],
+      strikerIdx: 0,
+      nonStrikerIdx: 1,
+      nextBatterIdx: 2,
+      bowlerIdx: 0,
+      batterStats: {},
+      bowlerStats: {}
+    });
+
+    await db.query(
+      `INSERT INTO matches (id, cycle_number, team_a, team_b, batting_team, bowling_team, innings, status, runs, wickets, legal_balls, last_seq, sim_state)
+       VALUES ($1, 1, 'Team A', 'Team B', 'Team A', 'Team B', 1, 'innings_break', 120, 4, 120, 0, $2::jsonb)`,
+      [matchId, simState]
+    );
+
+    const unauth = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ innings: 1, over: 2, bucket: '6-10' })
+    });
+    assert.equal(unauth.status, 401);
+
+    const badBucket = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 1, over: 2, bucket: '100+' })
+    });
+    assert.equal(badBucket.status, 400);
+
+    const badOver = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 1, over: 0, bucket: '0-5' })
+    });
+    assert.equal(badOver.status, 400);
+
+    const paused = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 1, over: 2, bucket: '6-10' })
+    });
+    assert.equal(paused.status, 409);
+    assert.equal((await paused.json()).code, 'MATCH_PAUSED');
+
+    // Switch to live innings 1 with 0 balls bowled.
+    await db.query(
+      `UPDATE matches SET status = 'live', runs = 0, wickets = 0, legal_balls = 0 WHERE id = $1`,
+      [matchId]
+    );
+
+    const wrongInn = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 2, over: 1, bucket: '6-10' })
+    });
+    assert.equal(wrongInn.status, 409);
+    assert.equal((await wrongInn.json()).code, 'WRONG_INNINGS');
+
+    // Valid pick for over 1 (winning once we bowl 6 runs incl. wide) & over 5 (void on early innings end).
+    const okPred = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 1, over: 1, bucket: '6-10' })
+    });
+    assert.equal(okPred.status, 201);
+    const predBody = await okPred.json();
+    assert.equal(predBody.prediction.settled, false);
+    assert.equal(predBody.prediction.status, 'pending');
+
+    const dupPred = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 1, over: 1, bucket: '0-5' })
+    });
+    assert.equal(dupPred.status, 409);
+    assert.equal((await dupPred.json()).code, 'DUPLICATE_PREDICTION');
+
+    const futurePred = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 1, over: 5, bucket: '11+' })
+    });
+    assert.equal(futurePred.status, 201);
+
+    // Start over 1 with a wide (1 extra) + 4 + 2 = 7 runs -> bucket "6-10".
+    const sim = createSimulator({ matchId });
+    await sim.step({ outcomeOverride: { runsOffBat: 0, extrasType: 'wide', extrasRuns: 1, isLegal: false, isWicket: false } });
+
+    const lockedPred = await fetch(`${baseUrl}/api/matches/${matchId}/predictions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: 1, over: 1, bucket: '11+' })
+    });
+    assert.equal(lockedPred.status, 409);
+    assert.equal((await lockedPred.json()).code, 'OVER_LOCKED');
+
+    await sim.step({ outcomeOverride: { runsOffBat: 4, extrasType: null, extrasRuns: 0, isLegal: true, isWicket: false } });
+    await sim.step({ outcomeOverride: { runsOffBat: 2, extrasType: null, extrasRuns: 0, isLegal: true, isWicket: false } });
+
+    const client = await db.connect();
+    try {
+      await settleOverPredictions(client, { matchId, cycleNumber: 1, innings: 1, overNum: 1, inningsEnded: true });
+    } finally {
+      client.release();
+    }
+
+    const mine = await (await fetch(`${baseUrl}/api/matches/${matchId}/predictions/me`, {
+      headers: { Authorization: `Bearer ${fanToken}` }
+    })).json();
+    const ov1 = mine.predictions.find((p) => p.over === 1);
+    const ov5 = mine.predictions.find((p) => p.over === 5);
+
+    assert.equal(ov1.settled, true);
+    assert.equal(ov1.status, 'won');
+    assert.equal(ov1.actualRuns, 7);
+    assert.equal(ov1.pointsAwarded, 10);
+
+    assert.equal(ov5.settled, true);
+    assert.equal(ov5.status, 'void');
+    assert.equal(ov5.pointsAwarded, 0);
+  });
+
+  // T035: GET /api/matches/:id/leaderboard cumulative + tie-break
+  it('GET /api/matches/:id/leaderboard ranks cumulative points DESC, correctPicks DESC, name ASC', async () => {
+    const unknown = await fetch(`${baseUrl}/api/matches/missing-match/leaderboard`);
+    assert.equal(unknown.status, 404);
+
+    const db = getPool();
+    const matchId = `test-lb-${Date.now()}`;
+    createdMatchIds.push(matchId);
+
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const e1 = `lb-zara-${stamp}@example.com`;
+    const e2 = `lb-amit-${stamp}@example.com`;
+    const e3 = `lb-top-${stamp}@example.com`;
+    createdEmails.push(e1, e2, e3);
+    const pwHash = await bcrypt.hash('pass1234', 10);
+
+    const u1 = (await db.query(`INSERT INTO users (email, password_hash, name, role) VALUES ($1,$2,'Zara','fan') RETURNING id`, [e1, pwHash])).rows[0].id;
+    const u2 = (await db.query(`INSERT INTO users (email, password_hash, name, role) VALUES ($1,$2,'Amit','fan') RETURNING id`, [e2, pwHash])).rows[0].id;
+    const u3 = (await db.query(`INSERT INTO users (email, password_hash, name, role) VALUES ($1,$2,'Vikram','fan') RETURNING id`, [e3, pwHash])).rows[0].id;
+
+    await db.query(
+      `INSERT INTO matches (id, cycle_number, team_a, team_b, batting_team, bowling_team, innings, status, runs, wickets, legal_balls, last_seq, sim_state)
+       VALUES ($1, 2, 'Team A', 'Team B', 'Team A', 'Team B', 1, 'live', 0, 0, 0, 0, '{}'::jsonb)`,
+      [matchId]
+    );
+
+    // Vikram: 20 pts across cycles 1 & 2; Amit & Zara tied at 10 pts (1 correct) -> Amit before Zara.
+    await db.query(
+      `INSERT INTO predictions (match_id, cycle_number, user_id, innings, over_num, bucket, actual_runs, points_awarded, settled, status)
+       VALUES
+         ($1, 1, $2, 1, 1, '0-5', 3, 10, true, 'won'),
+         ($1, 2, $2, 1, 1, '6-10', 8, 10, true, 'won'),
+         ($1, 1, $3, 1, 1, '0-5', 2, 10, true, 'won'),
+         ($1, 1, $4, 1, 1, '0-5', 2, 10, true, 'won'),
+         ($1, 1, $4, 1, 2, '11+', 4, 0, true, 'lost')`,
+      [matchId, u3, u2, u1]
+    );
+
+    const res = await fetch(`${baseUrl}/api/matches/${matchId}/leaderboard`);
+    assert.equal(res.status, 200);
+    const { leaderboard } = await res.json();
+    assert.deepEqual(
+      leaderboard.map((r) => ({ name: r.name, points: r.points, correctPicks: r.correctPicks })),
+      [
+        { name: 'Vikram', points: 20, correctPicks: 2 },
+        { name: 'Amit', points: 10, correctPicks: 1 },
+        { name: 'Zara', points: 10, correctPicks: 1 }
+      ]
+    );
+  });
+
+  // T036: POST /api/matches/:id/chat rate limit + Layer-1 moderation + WS broadcast
+  it('POST /api/matches/:id/chat enforces auth, validation, moderation (422, not broadcast/counted), WS type=chat, and 5/10s rate limit (429)', async () => {
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const chatEmail = `chat-fan-${stamp}@example.com`;
+    createdEmails.push(chatEmail);
+
+    const signup = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: chatEmail, password: 'chatpass123', name: 'Chat Fan' })
+    });
+    const chatToken = (await signup.json()).token;
+
+    const unauth = await fetch(`${baseUrl}/api/matches/demo/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hello' })
+    });
+    assert.equal(unauth.status, 401);
+
+    const emptyMsg = await fetch(`${baseUrl}/api/matches/demo/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chatToken}` },
+      body: JSON.stringify({ text: '   ' })
+    });
+    assert.equal(emptyMsg.status, 400);
+
+    const longMsg = await fetch(`${baseUrl}/api/matches/demo/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chatToken}` },
+      body: JSON.stringify({ text: 'a'.repeat(501) })
+    });
+    assert.equal(longMsg.status, 400);
+
+    // Connect WS starting at current demo seq so we only observe live chat events.
+    const matchesData = await (await fetch(`${baseUrl}/api/matches`)).json();
+    const curSeq = matchesData.matches.find((m) => m.id === 'demo').lastSeq;
+    const ws = await openWs(`/ws?matchId=demo&since=${curSeq}`);
+    const receivedChat = [];
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'chat') receivedChat.push(m);
+    });
+
+    // Abusive message must be blocked (422), never broadcast, never consume the 5-msg quota.
+    const blocked = await fetch(`${baseUrl}/api/matches/demo/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chatToken}` },
+      body: JSON.stringify({ text: 'you are a fucking idiot' })
+    });
+    assert.equal(blocked.status, 422);
+    assert.equal((await blocked.json()).code, 'MODERATION_BLOCKED');
+
+    // Send 5 valid messages (must all succeed with 201 and moderated: true).
+    const sentIds = [];
+    for (let i = 1; i <= 5; i += 1) {
+      const ok = await fetch(`${baseUrl}/api/matches/demo/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chatToken}` },
+        body: JSON.stringify({ text: `Great shot #${i}` })
+      });
+      assert.equal(ok.status, 201);
+      const body = await ok.json();
+      assert.equal(body.message.moderated, true);
+      sentIds.push(body.message.id);
+    }
+
+    // 6th message within 10s must return 429 RATE_LIMITED.
+    const limited = await fetch(`${baseUrl}/api/matches/demo/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chatToken}` },
+      body: JSON.stringify({ text: 'One too many!' })
+    });
+    assert.equal(limited.status, 429);
+    assert.equal((await limited.json()).code, 'RATE_LIMITED');
+
+    await new Promise((r) => setTimeout(r, 300));
+    ws.close();
+
+    assert.equal(receivedChat.length, 5);
+    assert.ok(receivedChat.every((m) => m.type === 'chat'));
+    assert.ok(receivedChat.every((m) => !m.text.includes('idiot')));
+
+    // Clean up synthetic chat rows so live demo chat stays clean.
+    const db = getPool();
+    await db.query('DELETE FROM chat_messages WHERE id = ANY($1::bigint[])', [sentIds]);
   });
 });

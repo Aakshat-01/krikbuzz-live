@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { apiRequest } from './api.js';
+import { apiRequest, getStoredToken, setStoredToken } from './api.js';
 import Scoreboard from './components/Scoreboard.jsx';
 import BallFeed from './components/BallFeed.jsx';
+import AuthBar from './components/AuthBar.jsx';
+import Predictions from './components/Predictions.jsx';
+import Leaderboard from './components/Leaderboard.jsx';
+import Chat from './components/Chat.jsx';
 
 const MATCH_ID = 'demo';
 const MAX_FEED_BALLS = 60;
@@ -13,18 +17,88 @@ const CONN_LABELS = {
   offline: 'Offline'
 };
 
+const TABS = [
+  { id: 'feed', label: 'Feed' },
+  { id: 'predict', label: 'Predict' },
+  { id: 'leaderboard', label: 'Ranks' },
+  { id: 'chat', label: 'Chat' }
+];
+
 export default function App() {
+  const [activeTab, setActiveTab] = useState('feed');
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [connState, setConnState] = useState('connecting');
 
+  const [user, setUser] = useState(null);
+  const [predictions, setPredictions] = useState([]);
+  const [predsLoading, setPredsLoading] = useState(false);
+  const [predsError, setPredsError] = useState('');
+
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [lbLoading, setLbLoading] = useState(false);
+  const [lbError, setLbError] = useState('');
+
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState('');
+
   const lastSeqRef = useRef(0);
   const wsRef = useRef(null);
   const retryTimerRef = useRef(null);
   const retryCountRef = useRef(0);
   const unmountedRef = useRef(false);
+  const userRef = useRef(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  const loadLeaderboard = useCallback(async () => {
+    setLbLoading(true);
+    setLbError('');
+    try {
+      const data = await apiRequest(`/api/matches/${MATCH_ID}/leaderboard`);
+      setLeaderboard(Array.isArray(data.leaderboard) ? data.leaderboard : []);
+    } catch (err) {
+      setLbError(err.message || 'Unable to load leaderboard.');
+    } finally {
+      setLbLoading(false);
+    }
+  }, []);
+
+  const loadPredictions = useCallback(async (activeUser) => {
+    const targetUser = activeUser !== undefined ? activeUser : userRef.current;
+    if (!targetUser) {
+      setPredictions([]);
+      return;
+    }
+    setPredsLoading(true);
+    setPredsError('');
+    try {
+      const data = await apiRequest(`/api/matches/${MATCH_ID}/predictions/me`);
+      setPredictions(Array.isArray(data.predictions) ? data.predictions : []);
+    } catch (err) {
+      setPredsError(err.message || 'Unable to load your predictions.');
+    } finally {
+      setPredsLoading(false);
+    }
+  }, []);
+
+  const loadChat = useCallback(async () => {
+    setChatLoading(true);
+    setChatError('');
+    try {
+      const data = await apiRequest(`/api/matches/${MATCH_ID}/chat`);
+      setChatMessages(Array.isArray(data.messages) ? data.messages : []);
+    } catch (err) {
+      setChatError(err.message || 'Unable to load chat.');
+    } finally {
+      setChatLoading(false);
+    }
+  }, []);
 
   const loadInitialState = useCallback(async () => {
     setLoading(true);
@@ -40,7 +114,6 @@ export default function App() {
       if (demo) setMatch(demo);
       if (incoming.length > 0) {
         lastSeqRef.current = incoming[incoming.length - 1].seq;
-        // Newest first in feed for effortless phone scrolling.
         setBalls(incoming.slice(-MAX_FEED_BALLS).reverse());
       } else if (demo?.lastSeq) {
         lastSeqRef.current = demo.lastSeq;
@@ -95,6 +168,16 @@ export default function App() {
             lastSeq: msg.seq
           };
         });
+
+        if (msg.isLegal && msg.ball === 6) {
+          loadLeaderboard();
+          if (userRef.current) loadPredictions(userRef.current);
+        }
+      } else if (msg.type === 'chat') {
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id)) return prev;
+          return [...prev, msg].slice(-80);
+        });
       } else if (msg.type === 'commentary') {
         setBalls((prev) =>
           prev.map((b) =>
@@ -115,6 +198,8 @@ export default function App() {
             cycleNumber: msg.cycleNumber ?? prev.cycleNumber
           };
         });
+        loadLeaderboard();
+        if (userRef.current) loadPredictions(userRef.current);
         if (msg.status === 'live') {
           apiRequest('/api/matches')
             .then((data) => {
@@ -139,20 +224,47 @@ export default function App() {
       const delayMs = Math.min(10000, 1000 * Math.pow(1.5, Math.min(attempt, 6)));
       retryTimerRef.current = setTimeout(connectWs, delayMs);
     };
-  }, []);
+  }, [loadLeaderboard, loadPredictions]);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) return;
+    apiRequest('/api/auth/me', { token })
+      .then((data) => {
+        setUser(data.user);
+        loadPredictions(data.user);
+      })
+      .catch(() => {
+        setStoredToken('');
+      });
+  }, [loadPredictions]);
 
   useEffect(() => {
     unmountedRef.current = false;
     loadInitialState().then(() => {
       connectWs();
     });
+    loadLeaderboard();
+    loadChat();
 
     return () => {
       unmountedRef.current = true;
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
       if (wsRef.current) wsRef.current.close();
     };
-  }, [loadInitialState, connectWs]);
+  }, [loadInitialState, connectWs, loadLeaderboard, loadChat]);
+
+  function handleAuth(token, authUser) {
+    setStoredToken(token);
+    setUser(authUser);
+    loadPredictions(authUser);
+  }
+
+  function handleLogout() {
+    setStoredToken('');
+    setUser(null);
+    setPredictions([]);
+  }
 
   return (
     <div className="app-shell">
@@ -166,6 +278,8 @@ export default function App() {
           {CONN_LABELS[connState]}
         </span>
       </header>
+
+      <AuthBar user={user} onAuth={handleAuth} onLogout={handleLogout} />
 
       <main>
         {loading && !match && (
@@ -181,7 +295,51 @@ export default function App() {
         )}
 
         <Scoreboard match={match} />
-        <BallFeed balls={balls} loading={loading} error={error} onRetry={loadInitialState} />
+
+        <nav className="tab-bar" aria-label="Match centre sections" role="tablist">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`tab-btn ${activeTab === tab.id ? 'active' : ''}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+
+        {activeTab === 'feed' && (
+          <BallFeed balls={balls} loading={loading} error={error} onRetry={loadInitialState} />
+        )}
+        {activeTab === 'predict' && (
+          <Predictions
+            match={match}
+            user={user}
+            predictions={predictions}
+            loading={predsLoading}
+            error={predsError}
+            onSubmitted={() => {
+              loadPredictions(user);
+              loadLeaderboard();
+            }}
+          />
+        )}
+        {activeTab === 'leaderboard' && (
+          <Leaderboard rows={leaderboard} loading={lbLoading} error={lbError} onRetry={loadLeaderboard} />
+        )}
+        {activeTab === 'chat' && (
+          <Chat
+            matchId={MATCH_ID}
+            user={user}
+            messages={chatMessages}
+            loading={chatLoading}
+            error={chatError}
+            onRetry={loadChat}
+          />
+        )}
       </main>
     </div>
   );

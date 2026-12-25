@@ -14,12 +14,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const distDir = path.resolve(__dirname, '../dist');
 
-export function createApp({ simulator } = {}) {
+export function createApp({ simulator, getWsHub } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
-  app.use('/api', createApiRouter({ simulator }));
+  app.use('/api', createApiRouter({ simulator, getWsHub }));
 
   // Unknown API routes return clean JSON 404 instead of SPA HTML.
   app.use('/api', (_req, res) => {
@@ -69,7 +69,7 @@ export async function startServer({
     }
   });
 
-  const app = createApp({ simulator });
+  const app = createApp({ simulator, getWsHub: () => wsHub });
   const server = http.createServer(app);
   wsHub = createWsHub(server);
 

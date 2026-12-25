@@ -126,6 +126,59 @@ function computeResultText(match, secondInningsRuns, secondInningsWickets) {
   return `${match.bowling_team} won by ${margin} run${margin === 1 ? '' : 's'}`;
 }
 
+export function getRunsBucket(totalRuns) {
+  if (totalRuns <= 5) return '0-5';
+  if (totalRuns <= 10) return '6-10';
+  return '11+';
+}
+
+export async function settleOverPredictions(
+  client,
+  { matchId, cycleNumber, innings, overNum, inningsEnded = false }
+) {
+  const runsRes = await client.query(
+    `SELECT COALESCE(SUM(runs_off_bat + extras_runs), 0)::int AS total
+     FROM balls
+     WHERE match_id = $1 AND cycle_number = $2 AND innings = $3 AND over_num = $4`,
+    [matchId, cycleNumber, innings, overNum]
+  );
+  const actualRuns = runsRes.rows[0]?.total ?? 0;
+  const winningBucket = getRunsBucket(actualRuns);
+
+  await client.query(
+    `UPDATE predictions
+     SET actual_runs = $5,
+         points_awarded = CASE WHEN bucket = $6 THEN 10 ELSE 0 END,
+         settled = TRUE,
+         status = CASE WHEN bucket = $6 THEN 'won' ELSE 'lost' END
+     WHERE match_id = $1
+       AND cycle_number = $2
+       AND innings = $3
+       AND over_num = $4
+       AND settled = FALSE`,
+    [matchId, cycleNumber, innings, overNum, actualRuns, winningBucket]
+  );
+
+  // Void any pending predictions for future unbowled overs when an innings ends early.
+  if (inningsEnded) {
+    await client.query(
+      `UPDATE predictions
+       SET actual_runs = NULL,
+           points_awarded = 0,
+           settled = TRUE,
+           status = 'void'
+       WHERE match_id = $1
+         AND cycle_number = $2
+         AND innings = $3
+         AND over_num > $4
+         AND settled = FALSE`,
+      [matchId, cycleNumber, innings, overNum]
+    );
+  }
+
+  return { actualRuns, winningBucket };
+}
+
 export async function pruneOldData(matchId, currentCycle, db = getPool()) {
   const result = { deletedBalls: 0, deletedChat: 0 };
 
@@ -473,15 +526,25 @@ export function createSimulator({
           ]
         );
 
-        // Hook point for Phase C atomic prediction settlement inside this transaction.
-        if (onOverSettled && (isOverComplete || inningsEnded)) {
-          await onOverSettled(client, {
+        // Atomic prediction settlement inside the same transaction as the closing ball.
+        if (isOverComplete || inningsEnded) {
+          const settlement = await settleOverPredictions(client, {
             matchId: match.id,
             cycleNumber: match.cycle_number,
             innings: match.innings,
             overNum,
             inningsEnded
           });
+          if (onOverSettled) {
+            onOverSettled({
+              matchId: match.id,
+              cycleNumber: match.cycle_number,
+              innings: match.innings,
+              overNum,
+              inningsEnded,
+              ...settlement
+            });
+          }
         }
 
         await client.query('COMMIT');
