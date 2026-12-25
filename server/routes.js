@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { ensureDemoMatch, formatOvers, getPool } from './db.js';
-import { createAuthRouter } from './auth.js';
+import { createAuthRouter, requireAdmin, requireAuth } from './auth.js';
+import { formatBallRow } from './simulator.js';
 
 export function formatMatchRow(row, inningsSummaries = []) {
   const state = row.sim_state || {};
@@ -32,7 +33,14 @@ export function formatMatchRow(row, inningsSummaries = []) {
   };
 }
 
-export function createApiRouter() {
+function parseSinceQuery(raw) {
+  if (raw === undefined || raw === '') return 0;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function createApiRouter({ simulator } = {}) {
   const router = Router();
 
   router.get('/health', (_req, res) => {
@@ -67,6 +75,56 @@ export function createApiRouter() {
       );
 
       return res.status(200).json({ matches });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/matches/:id/balls', async (req, res, next) => {
+    try {
+      const since = parseSinceQuery(req.query.since);
+      if (since === null) {
+        return res.status(400).json({ error: 'Query parameter "since" must be a non-negative integer.' });
+      }
+
+      const db = getPool();
+      const matchRes = await db.query(
+        'SELECT id, target_runs FROM matches WHERE id = $1',
+        [req.params.id]
+      );
+      if (matchRes.rows.length === 0) {
+        return res.status(404).json({ error: 'Match not found.' });
+      }
+
+      const targetRuns = matchRes.rows[0].target_runs;
+      const ballsRes = await db.query(
+        `SELECT * FROM balls
+         WHERE match_id = $1 AND seq > $2
+         ORDER BY seq ASC`,
+        [req.params.id, since]
+      );
+
+      return res.status(200).json({
+        balls: ballsRes.rows.map((row) => formatBallRow(row, targetRuns))
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/matches/:id/simulate', requireAuth, requireAdmin, async (req, res, next) => {
+    try {
+      if (!simulator || req.params.id !== 'demo') {
+        const db = getPool();
+        const exists = await db.query('SELECT id FROM matches WHERE id = $1', [req.params.id]);
+        if (exists.rows.length === 0) {
+          return res.status(404).json({ error: 'Match not found.' });
+        }
+        return res.status(400).json({ error: 'Simulation is only active for match "demo".' });
+      }
+
+      const ball = await simulator.step({ forceAdvance: true });
+      return res.status(200).json({ ball });
     } catch (err) {
       return next(err);
     }
