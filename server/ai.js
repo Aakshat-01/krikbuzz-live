@@ -44,7 +44,7 @@ function recordCommentaryCall(nowMs = Date.now()) {
 export async function callGroqChat({
   messages,
   temperature = 0.2,
-  maxTokens = 120,
+  maxTokens = 300,
   timeoutMs = 3000,
   isCommentary = false
 }) {
@@ -66,7 +66,8 @@ export async function callGroqChat({
         model: config.groqModel,
         messages,
         temperature,
-        max_tokens: maxTokens
+        max_tokens: maxTokens,
+        reasoning_effort: 'low'
       }),
       signal: controller.signal
     });
@@ -77,19 +78,34 @@ export async function callGroqChat({
       if (isCommentary) {
         commentaryCooldownUntil = Date.now() + waitMs;
       }
+      const errBody = await res.text().catch(() => '');
+      console.error(`[groq] HTTP 429 rate limit (model=${config.groqModel}): ${errBody.slice(0, 300)}`);
       throw Object.assign(new Error('Groq rate limit reached'), { status: 429, code: 'RATE_LIMITED' });
     }
 
     if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      console.error(`[groq] HTTP ${res.status} error (model=${config.groqModel}): ${errBody.slice(0, 300)}`);
       throw Object.assign(new Error(`Groq API error (${res.status})`), { status: res.status });
     }
 
     const data = await res.json();
-    const content = data?.choices?.[0]?.message?.content;
+    const choice = data?.choices?.[0];
+    const content = choice?.message?.content;
     if (typeof content !== 'string' || !content.trim()) {
+      console.error(
+        `[groq] Empty content (model=${config.groqModel}, finish_reason=${choice?.finish_reason || 'unknown'}, completion_tokens=${data?.usage?.completion_tokens ?? 'n/a'})`
+      );
       throw new Error('Empty Groq response');
     }
     return content.trim();
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      console.error(`[groq] Request timed out after ${timeoutMs}ms (model=${config.groqModel})`);
+    } else if (!err?.status && err?.message !== 'Empty Groq response' && err?.code !== 'NO_KEY') {
+      console.error(`[groq] Request failed (model=${config.groqModel}): ${err.message}`);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -142,7 +158,7 @@ export function maybeUpgradeCommentaryAsync(ball, { onCommentary } = {}) {
       { role: 'user', content: JSON.stringify(ballData) }
     ],
     temperature: 0.4,
-    maxTokens: 60,
+    maxTokens: 300,
     timeoutMs: 3000,
     isCommentary: true
   })
@@ -277,7 +293,7 @@ export async function askMatch(matchId, question) {
         }
       ],
       temperature: 0,
-      maxTokens: 160,
+      maxTokens: 800,
       timeoutMs: 6000
     });
     return { answer };
@@ -335,7 +351,7 @@ export async function generateAndStoreInningsSummary(payload, { onSummary } = {}
           }
         ],
         temperature: 0.2,
-        maxTokens: 180,
+        maxTokens: 600,
         timeoutMs: 5000
       });
 

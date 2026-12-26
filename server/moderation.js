@@ -76,7 +76,7 @@ export async function moderateChatMessage(rawText) {
         { role: 'user', content: rawText }
       ],
       temperature: 0,
-      maxTokens: 20,
+      maxTokens: 200,
       timeoutMs: 1500
     });
 
