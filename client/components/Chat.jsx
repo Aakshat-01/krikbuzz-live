@@ -1,7 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../api.js';
 
+// Track seen message IDs so switching tabs does not replay message entry animations.
+const seenChatIds = new Set();
+let chatHydrated = false;
+
 export default function Chat({ matchId, user, messages, loading, error, onRetry }) {
+  useEffect(() => {
+    if (messages.length === 0) return;
+    if (!chatHydrated) {
+      chatHydrated = true;
+    }
+    for (const m of messages) {
+      seenChatIds.add(m.id);
+    }
+  }, [messages]);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -34,7 +47,12 @@ export default function Chat({ matchId, user, messages, loading, error, onRetry 
 
       <div className="chat-stream" role="log" aria-live="polite">
         {loading && messages.length === 0 && (
-          <div className="state-box" role="status">Loading chat…</div>
+          <div className="skeleton-stack" role="status">
+            <span className="sr-only">Loading chat…</span>
+            <div className="skeleton-bar skeleton-med" aria-hidden="true" />
+            <div className="skeleton-bar skeleton-short" aria-hidden="true" />
+            <div className="skeleton-bar skeleton-med" aria-hidden="true" />
+          </div>
         )}
         {!loading && error && messages.length === 0 && (
           <div className="state-box state-error" role="alert">
@@ -50,7 +68,10 @@ export default function Chat({ matchId, user, messages, loading, error, onRetry 
           <div className="state-box">Quiet in the stands — say hello!</div>
         )}
         {messages.map((m) => (
-          <div key={m.id} className="chat-msg">
+          <div
+            key={m.id}
+            className={`chat-msg ${chatHydrated && !seenChatIds.has(m.id) ? 'chat-msg-enter' : ''}`}
+          >
             <div className="chat-msg-head">
               <strong>{m.userName}</strong>
               <span className="chat-time">

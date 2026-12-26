@@ -51,11 +51,17 @@ export default function Predictions({ match, user, predictions, loading, error, 
         )}
 
         {user && matchPaused && (
-          <div className="state-box">Predictions are paused between innings or match cycles.</div>
+          <div className="state-box pred-locked-box">
+            <span className="lock-badge" aria-hidden="true">Locked</span>
+            <span>Predictions are paused between innings or match cycles.</span>
+          </div>
         )}
 
         {user && !matchPaused && noOversLeft && (
-          <div className="state-box">All 20 overs of this innings have started — waiting for the next innings.</div>
+          <div className="state-box pred-locked-box">
+            <span className="lock-badge" aria-hidden="true">Locked</span>
+            <span>All 20 overs of this innings have started — waiting for the next innings.</span>
+          </div>
         )}
 
         {user && !matchPaused && !noOversLeft && (
@@ -111,7 +117,13 @@ export default function Predictions({ match, user, predictions, loading, error, 
         {user && (
           <div className="sub-section">
             <h3 className="sub-title">Your Picks</h3>
-            {loading && <div className="state-box" role="status">Loading picks…</div>}
+            {loading && (
+              <div className="skeleton-stack" role="status">
+                <span className="sr-only">Loading picks…</span>
+                <div className="skeleton-bar skeleton-med" aria-hidden="true" />
+                <div className="skeleton-bar skeleton-short" aria-hidden="true" />
+              </div>
+            )}
             {!loading && error && <div className="state-box state-error" role="alert">{error}</div>}
             {!loading && !error && predictions.length === 0 && (
               <div className="state-box">No predictions yet. Pick an upcoming over above.</div>

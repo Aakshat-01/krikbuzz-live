@@ -26,7 +26,25 @@ const TABS = [
   { id: 'ask', label: 'Ask' }
 ];
 
+const DESK_TABS = TABS.filter((t) => t.id !== 'feed');
+
+function useIsDesktop() {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 960px)').matches : false
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 960px)');
+    const onChange = (e) => setIsDesktop(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isDesktop;
+}
+
 export default function App() {
+  const isDesktop = useIsDesktop();
   const [activeTab, setActiveTab] = useState('feed');
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
@@ -281,111 +299,169 @@ export default function App() {
     setPredictions([]);
   }
 
-  return (
-    <div className="app-shell">
-      <header className="top-bar">
-        <div className="brand">
-          <span className="brand-mark">Krikbuzz Live</span>
-          <span className="brand-sub">Demo Match</span>
+  const shownTabs = isDesktop ? DESK_TABS : TABS;
+  const effectivePanelTab = isDesktop && activeTab === 'feed' ? 'predict' : activeTab;
+  const activeTabIdx = Math.max(0, shownTabs.findIndex((t) => t.id === effectivePanelTab));
+
+  const summaryBlock = Array.isArray(match?.inningsSummaries) && match.inningsSummaries.length > 0 && (
+    <section className="panel summary-panel" aria-label="Innings summaries">
+      <div className="panel-header">
+        <div className="panel-title-wrap">
+          <h2 className="panel-title">Innings Highlights</h2>
+          <span className="panel-sub">Cycle {match.cycleNumber}</span>
         </div>
-        <span className={`conn-pill conn-${connState}`} role="status" aria-live="polite">
-          <span className="conn-dot" aria-hidden="true" />
-          {CONN_LABELS[connState]}
-        </span>
+      </div>
+      <div className="panel-body summary-list">
+        {match.inningsSummaries.map((s) => (
+          <div key={s.innings} className="summary-card">
+            <div className="summary-head">
+              <strong>Innings {s.innings}</strong>
+              <span className={`source-tag ${s.source === 'ai' ? 'source-ai' : ''}`}>
+                {s.source === 'ai' ? 'AI' : 'Template'}
+              </span>
+            </div>
+            <ul>
+              {(s.highlights || []).map((h, i) => (
+                <li key={i}>{h}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+
+  const renderPanelContent = (tabId) => {
+    if (tabId === 'feed') {
+      return (
+        <>
+          {summaryBlock}
+          <BallFeed balls={balls} loading={loading} error={error} onRetry={loadInitialState} />
+        </>
+      );
+    }
+    if (tabId === 'predict') {
+      return (
+        <Predictions
+          match={match}
+          user={user}
+          predictions={predictions}
+          loading={predsLoading}
+          error={predsError}
+          onSubmitted={() => {
+            loadPredictions(user);
+            loadLeaderboard();
+          }}
+        />
+      );
+    }
+    if (tabId === 'leaderboard') {
+      return (
+        <Leaderboard
+          rows={leaderboard}
+          loading={lbLoading}
+          error={lbError}
+          onRetry={loadLeaderboard}
+          currentUserId={user?.id}
+        />
+      );
+    }
+    if (tabId === 'chat') {
+      return (
+        <Chat
+          matchId={MATCH_ID}
+          user={user}
+          messages={chatMessages}
+          loading={chatLoading}
+          error={chatError}
+          onRetry={loadChat}
+        />
+      );
+    }
+    return <AskMatch matchId={MATCH_ID} />;
+  };
+
+  return (
+    <div className="app-root">
+      <header className="broadcast-bar">
+        <div className="broadcast-inner">
+          <div className="brand">
+            <span className="brand-crest" aria-hidden="true">K</span>
+            <span className="brand-mark">Krikbuzz</span>
+            <span className="brand-live-word">Live</span>
+          </div>
+          <span className={`conn-pill conn-${connState}`} role="status" aria-live="polite">
+            <span className="conn-dot" aria-hidden="true" />
+            {CONN_LABELS[connState]}
+          </span>
+        </div>
       </header>
 
-      <AuthBar user={user} onAuth={handleAuth} onLogout={handleLogout} />
+      <div className="app-shell">
+        <div className="mount-enter">
+          <AuthBar user={user} onAuth={handleAuth} onLogout={handleLogout} />
+        </div>
 
-      <main>
-        {loading && !match && (
-          <div className="panel state-box" role="status">Connecting to match centre…</div>
-        )}
-        {!loading && error && !match && (
-          <div className="panel state-box state-error" role="alert">
-            <div>{error}</div>
-            <button type="button" className="btn-retry" onClick={loadInitialState}>
-              Retry
-            </button>
-          </div>
-        )}
+        <main>
+          {loading && !match && (
+            <div className="panel skeleton-stack mount-enter mount-delay-1" role="status">
+              <span className="sr-only">Connecting to match centre…</span>
+              <div className="skeleton-bar skeleton-short" aria-hidden="true" />
+              <div className="skeleton-bar skeleton-lg" aria-hidden="true" />
+              <div className="skeleton-bar skeleton-med" aria-hidden="true" />
+            </div>
+          )}
+          {!loading && error && !match && (
+            <div className="panel state-box state-error" role="alert">
+              <div>{error}</div>
+              <button type="button" className="btn-retry" onClick={loadInitialState}>
+                Retry
+              </button>
+            </div>
+          )}
 
-        <Scoreboard match={match} />
+          <Scoreboard match={match} recentBalls={balls} />
 
-        <nav className="tab-bar" aria-label="Match centre sections" role="tablist">
-          {TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab.id}
-              className={`tab-btn ${activeTab === tab.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </nav>
-
-        {activeTab === 'feed' && (
-          <>
-            {Array.isArray(match?.inningsSummaries) && match.inningsSummaries.length > 0 && (
-              <section className="panel summary-panel" aria-label="Innings summaries">
-                <div className="panel-header">
-                  <h2 className="panel-title">Innings Highlights</h2>
-                  <span className="panel-meta">Cycle {match.cycleNumber}</span>
-                </div>
-                <div className="panel-body summary-list">
-                  {match.inningsSummaries.map((s) => (
-                    <div key={s.innings} className="summary-card">
-                      <div className="summary-head">
-                        <strong>Innings {s.innings}</strong>
-                        <span className={`source-tag ${s.source === 'ai' ? 'source-ai' : ''}`}>
-                          {s.source === 'ai' ? 'AI' : 'Template'}
-                        </span>
-                      </div>
-                      <ul>
-                        {(s.highlights || []).map((h, i) => (
-                          <li key={i}>{h}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              </section>
+          <div className={`workspace-grid ${isDesktop ? 'is-desktop' : ''}`}>
+            {isDesktop && (
+              <div className="workspace-feed mount-enter mount-delay-1">
+                {summaryBlock}
+                <BallFeed balls={balls} loading={loading} error={error} onRetry={loadInitialState} />
+              </div>
             )}
-            <BallFeed balls={balls} loading={loading} error={error} onRetry={loadInitialState} />
-          </>
-        )}
-        {activeTab === 'predict' && (
-          <Predictions
-            match={match}
-            user={user}
-            predictions={predictions}
-            loading={predsLoading}
-            error={predsError}
-            onSubmitted={() => {
-              loadPredictions(user);
-              loadLeaderboard();
-            }}
-          />
-        )}
-        {activeTab === 'leaderboard' && (
-          <Leaderboard rows={leaderboard} loading={lbLoading} error={lbError} onRetry={loadLeaderboard} />
-        )}
-        {activeTab === 'chat' && (
-          <Chat
-            matchId={MATCH_ID}
-            user={user}
-            messages={chatMessages}
-            loading={chatLoading}
-            error={chatError}
-            onRetry={loadChat}
-          />
-        )}
-        {activeTab === 'ask' && (
-          <AskMatch matchId={MATCH_ID} />
-        )}
-      </main>
+
+            <div className="workspace-desk mount-enter mount-delay-2">
+              <nav
+                className={`tab-bar ${isDesktop ? 'tab-bar-4' : 'tab-bar-5'}`}
+                aria-label="Match centre sections"
+                role="tablist"
+              >
+                <span
+                  className="tab-indicator"
+                  aria-hidden="true"
+                  style={{ transform: `translateX(${activeTabIdx * 100}%)` }}
+                />
+                {shownTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={effectivePanelTab === tab.id}
+                    className={`tab-btn ${effectivePanelTab === tab.id ? 'active' : ''}`}
+                    onClick={() => setActiveTab(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </nav>
+
+              <div key={effectivePanelTab} className="tab-panel-enter">
+                {renderPanelContent(effectivePanelTab)}
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
     </div>
   );
 }
