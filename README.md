@@ -60,7 +60,7 @@ For local frontend hot-reload during development, run `npm run dev:server` and `
 | **Fan** | Create any account via UI **Sign in → Sign up** or `POST /api/auth/signup` | *(user-chosen, ≥6 chars)* | Grants access to over predictions & fan chat |
 | **Admin** | admin@krikbuzz.live | Admin@krikbuzz | Seeded from `ADMIN_EMAIL` / `ADMIN_PASSWORD` env vars. Demo-only account; admin privilege is limited strictly to `POST /api/matches/:id/simulate`. |
 
-> Security note: No real passwords, tokens, or API keys are committed to this repository. Replace the placeholders above only if you choose to publish a dedicated throwaway demo account for graders.
+> Security note: No real passwords, tokens, or API keys are committed to this repository.
 
 ---
 
