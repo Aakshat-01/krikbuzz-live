@@ -67,6 +67,7 @@ export async function moderateChatMessage(rawText) {
 
   try {
     const verdict = await callGroqChat({
+      model: config.groqAskModel,
       messages: [
         {
           role: 'system',

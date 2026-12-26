@@ -42,6 +42,7 @@ function recordCommentaryCall(nowMs = Date.now()) {
 }
 
 export async function callGroqChat({
+  model = config.groqModel,
   messages,
   temperature = 0.2,
   maxTokens = 300,
@@ -63,7 +64,7 @@ export async function callGroqChat({
         Authorization: `Bearer ${config.groqApiKey}`
       },
       body: JSON.stringify({
-        model: config.groqModel,
+        model,
         messages,
         temperature,
         max_tokens: maxTokens,
@@ -79,13 +80,13 @@ export async function callGroqChat({
         commentaryCooldownUntil = Date.now() + waitMs;
       }
       const errBody = await res.text().catch(() => '');
-      console.error(`[groq] HTTP 429 rate limit (model=${config.groqModel}): ${errBody.slice(0, 300)}`);
+      console.error(`[groq] HTTP 429 rate limit (model=${model}): ${errBody.slice(0, 300)}`);
       throw Object.assign(new Error('Groq rate limit reached'), { status: 429, code: 'RATE_LIMITED' });
     }
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
-      console.error(`[groq] HTTP ${res.status} error (model=${config.groqModel}): ${errBody.slice(0, 300)}`);
+      console.error(`[groq] HTTP ${res.status} error (model=${model}): ${errBody.slice(0, 300)}`);
       throw Object.assign(new Error(`Groq API error (${res.status})`), { status: res.status });
     }
 
@@ -94,16 +95,16 @@ export async function callGroqChat({
     const content = choice?.message?.content;
     if (typeof content !== 'string' || !content.trim()) {
       console.error(
-        `[groq] Empty content (model=${config.groqModel}, finish_reason=${choice?.finish_reason || 'unknown'}, completion_tokens=${data?.usage?.completion_tokens ?? 'n/a'})`
+        `[groq] Empty content (model=${model}, finish_reason=${choice?.finish_reason || 'unknown'}, completion_tokens=${data?.usage?.completion_tokens ?? 'n/a'})`
       );
       throw new Error('Empty Groq response');
     }
     return content.trim();
   } catch (err) {
     if (err?.name === 'AbortError') {
-      console.error(`[groq] Request timed out after ${timeoutMs}ms (model=${config.groqModel})`);
+      console.error(`[groq] Request timed out after ${timeoutMs}ms (model=${model})`);
     } else if (!err?.status && err?.message !== 'Empty Groq response' && err?.code !== 'NO_KEY') {
-      console.error(`[groq] Request failed (model=${config.groqModel}): ${err.message}`);
+      console.error(`[groq] Request failed (model=${model}): ${err.message}`);
     }
     throw err;
   } finally {
@@ -149,6 +150,7 @@ export function maybeUpgradeCommentaryAsync(ball, { onCommentary } = {}) {
 
   // Fire-and-forget: never blocks or delays the live "type: ball" broadcast.
   callGroqChat({
+    model: config.groqModel,
     messages: [
       {
         role: 'system',
@@ -285,6 +287,7 @@ export async function askMatch(matchId, question) {
 
   try {
     const answer = await callGroqChat({
+      model: config.groqAskModel,
       messages: [
         { role: 'system', content: GROUNDING_SYSTEM_PROMPT },
         {
@@ -329,6 +332,7 @@ export async function generateAndStoreInningsSummary(payload, { onSummary } = {}
     try {
       const { topBatters, topBowlers } = buildTopStats(payload.batterStats, payload.bowlerStats);
       const raw = await callGroqChat({
+        model: config.groqModel,
         messages: [
           {
             role: 'system',

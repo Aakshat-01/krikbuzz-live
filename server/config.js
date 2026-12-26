@@ -22,6 +22,7 @@ export const config = {
   adminName: (process.env.ADMIN_NAME || 'Demo Admin').trim(),
   groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
   groqModel: (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
+  groqAskModel: (process.env.GROQ_ASK_MODEL || 'openai/gpt-oss-120b').trim(),
   groqCommentaryMaxPerMin: readPositiveInt('GROQ_COMMENTARY_MAX_PER_MIN', 4),
   groqCommentaryMaxPerDay: readPositiveInt('GROQ_COMMENTARY_MAX_PER_DAY', 60),
   simIntervalMs: readPositiveInt('SIM_INTERVAL_MS', 3000)
